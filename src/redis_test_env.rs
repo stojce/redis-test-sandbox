@@ -1,76 +1,59 @@
-/**
- * Redis Test Environment Module
- * 
- * This module provides functionality for setting up and managing a Redis testing
- * environment using Docker containers. It handles container lifecycle management,
- * connection setup, and test execution utilities.
- * 
- * ## Example
- * ```rust
- * use redis_test_sandbox::RedisTestEnvironment;
- * 
- * async fn example() {
- *     let env = RedisTestEnvironment::new().await.unwrap();
- *     let client = env.get_client().unwrap();
- *     // Perform your tests here
- * }
- * ```
- */
+// Redis test environment manager
+use crate::docker_manager::DockerManager;
+use crate::redis_client::RedisTestClient;
+use std::error::Error;
+use std::thread;
+use std::time::Duration;
+
 pub struct RedisTestEnvironment {
-    /// The Docker container ID running the Redis instance
-    pub container_id: String,
-    /// Port number where Redis is accessible from host
-    pub port: u16,
+    docker_manager: DockerManager,
+    redis_client: Option<RedisTestClient>,
+    container_name: String,
 }
 
 impl RedisTestEnvironment {
-    /**
-     * Creates a new Redis test environment
-     * 
-     * Spins up a Docker container with Redis server and returns a handle to it.
-     * This function waits until Redis is ready to accept connections before returning.
-     * 
-     * # Errors
-     * Returns an error if Docker is not available, if the Redis image cannot be pulled,
-     * or if the container fails to start.
-     */
-    pub async fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        // Implementation would go here
-        unimplemented!()
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        let docker_manager = DockerManager::new();
+        let container_name = format!("redis-test-{}", uuid::Uuid::new_v4().to_string());
+        
+        Ok(RedisTestEnvironment {
+            docker_manager,
+            redis_client: None,
+            container_name,
+        })
     }
 
-    /**
-     * Gets a Redis client connected to the test environment
-     * 
-     * Returns a Redis client configured to connect to the Redis instance managed by
-     * this test environment.
-     * 
-     * # Panics
-     * This function will panic if the Redis client cannot be created due to invalid
-     * connection parameters.
-     */
-    pub fn get_client(&self) -> Option<redis::Client> {
-        // Implementation would go here
-        None
-    }
-
-    /**
-     * Runs tests against the Redis environment
-     * 
-     * Executes a provided closure containing test logic against the Redis instance.
-     * Handles connection errors and provides structured output.
-     * 
-     * # Arguments
-     * * `test_logic` - A closure that receives a Redis connection and executes tests
-     * 
-     * # Returns
-     * Returns the result of the test execution
-     */
-    pub async fn run_tests<F>(&self, test_logic: F) -> Result<(), Box<dyn std::error::Error>>
-    where
-        F: FnOnce(&redis::Connection) -> Result<(), Box<dyn std::error::Error>>, 
-    {
-        // Implementation would go here
+    pub fn setup(&mut self) -> Result<(), Box<dyn Error>> {
+        // Start Redis container
+        self.docker_manager.start_redis_container(&self.container_name)?;
+        
+        // Wait for Redis to be ready
+        thread::sleep(Duration::from_secs(2));
+        
+        // Create Redis client
+        let redis_url = format!("redis://localhost:6379/0");
+        let mut client = RedisTestClient::new(&redis_url)?;
+        
+        // Retry connection establishment up to 5 times
+        let mut attempts = 0;
+        while !client.test_connection() && attempts < 5 {
+            thread::sleep(Duration::from_millis(1000));
+            attempts += 1;
+        }
+        
+        if !client.test_connection() {
+            return Err("Failed to connect to Redis after multiple attempts".into());
+        }
+        
+        self.redis_client = Some(client);
         Ok(())
+    }
+
+    pub fn get_client(&mut self) -> Option<&mut RedisTestClient> {
+        self.redis_client.as_mut()
+    }
+
+    pub fn cleanup(&self) -> Result<(), Box<dyn Error>> {
+        self.docker_manager.stop_and_remove_container(&self.container_name)
     }
 }

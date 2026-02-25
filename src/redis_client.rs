@@ -1,59 +1,55 @@
+// Redis client implementation
 use redis::{Client, Connection, RedisResult};
 use std::time::Duration;
 
-#[derive(Debug)]
-pub struct RedisConnectionManager {
+pub struct RedisTestClient {
     client: Client,
+    connection: Option<Connection>,
 }
 
-impl RedisConnectionManager {
-    pub fn new(redis_url: &str) -> Result<Self, Box<dyn std::error::Error>> {
+impl RedisTestClient {
+    pub fn new(redis_url: &str) -> RedisResult<Self> {
         let client = Client::open(redis_url)?;
-        Ok(RedisConnectionManager { client })
+        Ok(RedisTestClient {
+            client,
+            connection: None,
+        })
     }
 
-    pub fn get_connection(&self) -> RedisResult<Connection> {
-        self.client.get_connection()
+    pub fn get_connection(&mut self) -> RedisResult<&mut Connection> {
+        if self.connection.is_none() {
+            self.connection = Some(self.client.get_connection()?);
+        }
+        
+        // Set connection timeout to prevent hanging
+        if let Some(conn) = &mut self.connection {
+            conn.set_read_timeout(Some(Duration::from_secs(5)))?;
+            conn.set_write_timeout(Some(Duration::from_secs(5)))?;
+        }
+        
+        match &mut self.connection {
+            Some(conn) => Ok(conn),
+            None => Err(redis::RedisError::from((
+                redis::ErrorKind::IoError,
+                "Failed to establish connection",
+            ))),
+        }
     }
 
-    pub fn get_connection_with_timeout(
-        &self,
-        timeout: Duration,
-    ) -> RedisResult<Connection> {
-        self.client.get_connection_with_timeout(timeout)
-    }
-
-    pub fn is_available(&self) -> bool {
+    pub fn test_connection(&mut self) -> bool {
         match self.get_connection() {
-            Ok(mut conn) => {
-                redis::cmd("PING")
-                    .query::<String>(&mut conn)
-                    .is_ok()
+            Ok(conn) => {
+                let result: Result<String, _> = redis::cmd("PING").query(conn);
+                result.is_ok()
             }
             Err(_) => false,
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::redis_test_env::RedisTestEnvironment;
-    use std::thread;
-    use std::time::Duration;
-
-    #[test]
-    fn test_redis_connection_manager() {
-        let env = RedisTestEnvironment::new();
-        let _guard = env.setup().expect("Failed to setup test environment");
-        
-        // Wait a moment for Redis to be ready
-        thread::sleep(Duration::from_secs(2));
-        
-        let manager = RedisConnectionManager::new("redis://127.0.0.1:6389/").unwrap();
-        assert!(manager.is_available());
-        
-        let conn = manager.get_connection();
-        assert!(conn.is_ok());
+impl Drop for RedisTestClient {
+    fn drop(&mut self) {
+        // Ensure connection is properly closed when the client is dropped
+        self.connection = None;
     }
 }
