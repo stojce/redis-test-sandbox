@@ -1,88 +1,50 @@
 use std::process::Command;
-use log::{info, warn, error};
+use std::io;
 
-pub struct CleanupManager {
-    pub active_containers: Vec<String>,
-    pub volumes_to_remove: Vec<String>,
-}
+/// Handles cleanup of Docker containers and resources after tests
+pub struct CleanupManager;
 
 impl CleanupManager {
-    pub fn new() -> Self {
-        CleanupManager {
-            active_containers: Vec::new(),
-            volumes_to_remove: Vec::new(),
-        }
-    }
-
-    pub fn register_container(&mut self, container_id: String) {
-        self.active_containers.push(container_id);
-    }
-
-    pub fn register_volume(&mut self, volume_name: String) {
-        self.volumes_to_remove.push(volume_name);
-    }
-
-    pub fn cleanup_all(&self) {
-        info!("Starting cleanup of {} containers", self.active_containers.len());
+    /// Remove all Redis-related Docker containers and volumes
+    pub fn cleanup_resources() -> io::Result<()> {
+        println!("Cleaning up Docker resources...");
         
-        // Stop and remove containers
-        for container_id in &self.active_containers {
-            if let Err(e) = self.cleanup_container(container_id) {
-                warn!("Failed to cleanup container {}: {}", container_id, e);
-            }
-        }
-        
-        // Remove volumes
-        for volume_name in &self.volumes_to_remove {
-            if let Err(e) = self.remove_volume(volume_name) {
-                warn!("Failed to remove volume {}: {}", volume_name, e);
-            }
-        }
-        
-        info!("Cleanup completed");
-    }
-
-    fn cleanup_container(&self, container_id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        // Stop the container first
+        // Stop and remove containers created by our docker-compose
         let output = Command::new("docker")
-            .args(&["stop", container_id])
+            .args(["compose", "down", "--volumes", "--remove-orphans"])
             .output()?;
-
+        
         if !output.status.success() {
-            warn!("Failed to stop container {}: {}", container_id, String::from_utf8_lossy(&output.stderr));
+            eprintln!("Warning: Docker compose down failed: {}", 
+                     String::from_utf8_lossy(&output.stderr));
         }
-
-        // Remove the container
-        let output = Command::new("docker")
-            .args(&["rm", container_id])
-            .output()?;
-
-        if output.status.success() {
-            info!("Successfully removed container: {}", container_id);
-        } else {
-            warn!("Failed to remove container {}: {}", container_id, String::from_utf8_lossy(&output.stderr));
-        }
-
+        
+        // Remove any remaining Redis containers
+        let _ = Command::new("docker")
+            .args(["rm", "-f", "$(docker", "ps", "-aq", "-f", "name=redis-test)"])
+            .output();
+        
+        // Clean up unused Docker images that might be related to tests
+        let _ = Command::new("docker")
+            .args(["image", "prune", "-f"])
+            .output();
+        
+        println!("Cleanup completed.");
         Ok(())
     }
-
-    fn remove_volume(&self, volume_name: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let output = Command::new("docker")
-            .args(&["volume", "rm", volume_name])
-            .output()?;
-
-        if output.status.success() {
-            info!("Successfully removed volume: {}", volume_name);
-        } else {
-            warn!("Failed to remove volume {}: {}", volume_name, String::from_utf8_lossy(&output.stderr));
+    
+    /// Additional cleanup for specific container names
+    pub fn cleanup_container(container_name: &str) -> io::Result<()> {
+        let status = Command::new("docker")
+            .args(["stop", container_name])
+            .status()?;
+            
+        if status.success() {
+            Command::new("docker")
+                .args(["rm", "-f", container_name])
+                .status()?;
         }
-
+        
         Ok(())
-    }
-}
-
-impl Drop for CleanupManager {
-    fn drop(&mut self) {
-        self.cleanup_all();
     }
 }
